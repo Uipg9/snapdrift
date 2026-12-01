@@ -8,6 +8,7 @@ import dev.brian.snapdrift.core.BenchReport;
 import dev.brian.snapdrift.core.BenchStart;
 import dev.brian.snapdrift.core.EnvironmentCheck;
 import dev.brian.snapdrift.core.FrameStats;
+import dev.brian.snapdrift.core.PendingModeRestore;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -20,9 +21,11 @@ import java.util.List;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.storage.LevelResource;
 
 /**
  * Runs one benchmark: settle at the route start, then fly the fixed route at constant speed while
@@ -42,6 +45,9 @@ public final class BenchController {
 	private static Run current;
 	private static Path lastResultFile;
 	private static BenchReport lastReport;
+	/** Whether this world session already looked for a game mode left over from an aborted run. */
+	private static boolean restoreChecked;
+	private static int restoreWaitTicks;
 
 	private BenchController() {}
 
@@ -103,6 +109,10 @@ public final class BenchController {
 			return out;
 		}
 		LocalPlayer player = mc.player;
+		if (player == null) {
+			out.add(Component.literal("Not in a world.").withStyle(ChatFormatting.RED));
+			return out;
+		}
 		BenchStart start = loadStart();
 		if (start == null) {
 			start = saveStart(player);
@@ -117,6 +127,7 @@ public final class BenchController {
 		if (previous != GameType.SPECTATOR) {
 			if (canChangeGameMode(player)) {
 				player.connection.sendCommand("gamemode spectator");
+				if (previous != null) savePendingRestore(mc, previous);
 			} else {
 				previous = null; // nothing to restore
 				out.add(Component.literal("[bench] No /gamemode permission: flying in your current mode (mobs and "
@@ -127,6 +138,80 @@ public final class BenchController {
 		out.add(Component.literal(String.format("Benchmark '%s': %.0fs settle, then %ds flight. Hands off!",
 			name, SETTLE_SECONDS, seconds)).withStyle(ChatFormatting.AQUA));
 		return out;
+	}
+
+	/** Identifies the current save (by folder) or server (by address), or null when unknown. */
+	private static String worldKey(Minecraft mc) {
+		if (mc.getSingleplayerServer() != null) {
+			return "sp:" + mc.getSingleplayerServer().getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+		}
+		ServerData server = mc.getCurrentServer();
+		return server != null ? "mp:" + server.ip : null;
+	}
+
+	private static Path pendingRestoreFile() {
+		return dataDir().resolve("restore-gamemode.txt");
+	}
+
+	/**
+	 * Written when a run switches to spectator and deleted once the old mode is back, so a run that ends early
+	 * (quit mid-run, crash) still gets its game mode restored the next time that world is joined.
+	 */
+	private static void savePendingRestore(Minecraft mc, GameType previous) {
+		String key = worldKey(mc);
+		if (key == null) return;
+		try {
+			Files.createDirectories(dataDir());
+			Files.writeString(pendingRestoreFile(), new PendingModeRestore(key, previous.getName()).serialize());
+		} catch (IOException e) {
+			Snapdrift.LOGGER.warn("Could not save the game mode to restore", e);
+		}
+	}
+
+	private static void clearPendingRestore() {
+		try {
+			Files.deleteIfExists(pendingRestoreFile());
+		} catch (IOException e) {
+			Snapdrift.LOGGER.warn("Could not delete {}", pendingRestoreFile(), e);
+		}
+	}
+
+	/**
+	 * Gives back the game mode of a run that ended early, once the same world is joined again and the command tree
+	 * has arrived. Only acts while the player is still in spectator, so a mode changed since is left alone.
+	 */
+	private static void restoreAbortedRun(Minecraft mc, LocalPlayer player) {
+		if (restoreChecked) return;
+		Path file = pendingRestoreFile();
+		PendingModeRestore pending;
+		try {
+			pending = Files.exists(file) ? PendingModeRestore.parse(Files.readString(file)) : null;
+		} catch (IOException e) {
+			pending = null;
+		}
+		if (pending == null || !pending.world().equals(worldKey(mc))) {
+			restoreChecked = true;
+			return;
+		}
+		if (mc.gameMode == null || mc.gameMode.getPlayerMode() != GameType.SPECTATOR) {
+			restoreChecked = true;
+			clearPendingRestore();
+			return;
+		}
+		if (!canChangeGameMode(player)) {
+			if (++restoreWaitTicks < 200) return; // command tree may not have arrived yet
+			restoreChecked = true;
+			Snapdrift.LOGGER.warn("Could not restore game mode '{}' after an aborted benchmark: no /gamemode permission",
+				pending.mode());
+			return;
+		}
+		restoreChecked = true;
+		GameType mode = GameType.byName(pending.mode(), null);
+		if (mode != null && mode != GameType.SPECTATOR) {
+			player.connection.sendCommand("gamemode " + mode.getName());
+			Snapdrift.LOGGER.info("Restored game mode '{}' after an aborted benchmark", mode.getName());
+		}
+		clearPendingRestore();
 	}
 
 	/** The server only sends command nodes the player may use, so a missing node means no permission. */
@@ -151,11 +236,19 @@ public final class BenchController {
 	/** Called at the end of every client tick: moves the camera along the route and ends the run. */
 	public static void onTick(Minecraft mc) {
 		Run run = current;
-		if (run == null) return;
 		LocalPlayer player = mc.player;
 		if (player == null) {
-			current = null;
-			Snapdrift.LOGGER.warn("Benchmark '{}' aborted: left the world", run.name);
+			restoreChecked = false; // check again on the next join
+			restoreWaitTicks = 0;
+			if (run != null) {
+				current = null;
+				Snapdrift.LOGGER.warn("Benchmark '{}' aborted: left the world (game mode is restored on the next join)",
+					run.name);
+			}
+			return;
+		}
+		if (run == null) {
+			restoreAbortedRun(mc, player);
 			return;
 		}
 		long now = System.nanoTime();
@@ -208,6 +301,7 @@ public final class BenchController {
 			player.sendSystemMessage(Component.literal(report.summary()).withStyle(ChatFormatting.GREEN));
 			if (run.previousMode != null && run.previousMode != GameType.SPECTATOR && canChangeGameMode(player)) {
 				player.connection.sendCommand("gamemode " + run.previousMode.getName());
+				clearPendingRestore();
 			}
 		}
 	}
