@@ -3,8 +3,6 @@ package dev.brian.snapdrift.client;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
 
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import dev.brian.snapdrift.core.BenchStart;
 import java.io.IOException;
@@ -15,6 +13,8 @@ import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.ChatFormatting;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
 
 public class SnapdriftClient implements ClientModInitializer {
@@ -30,10 +30,10 @@ public class SnapdriftClient implements ClientModInitializer {
 				.then(literal("setstart").executes(SnapdriftClient::setStart))
 				.then(literal("env").executes(SnapdriftClient::env))
 				.then(literal("bench")
-					.then(argument("name", StringArgumentType.word())
+					.then(argument("name", StringArgument.word())
 						.executes(ctx -> bench(ctx, 60))
-						.then(argument("seconds", IntegerArgumentType.integer(5, 600))
-							.executes(ctx -> bench(ctx, IntegerArgumentType.getInteger(ctx, "seconds"))))))));
+						.then(argument("seconds", IntegerArgument.integer(5, 600))
+							.executes(ctx -> bench(ctx, IntegerArgument.getInteger(ctx, "seconds"))))))));
 	}
 
 	private static int setStart(CommandContext<FabricClientCommandSource> ctx) {
@@ -58,7 +58,7 @@ public class SnapdriftClient implements ClientModInitializer {
 	}
 
 	private static int bench(CommandContext<FabricClientCommandSource> ctx, int seconds) {
-		String name = StringArgumentType.getString(ctx, "name");
+		String name = StringArgument.getString(ctx, "name");
 		try {
 			BenchController.start(ctx.getSource().getClient(), name, seconds).forEach(ctx.getSource()::sendFeedback);
 			return 1;

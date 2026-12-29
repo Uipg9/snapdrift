@@ -1,6 +1,6 @@
 # Snapdrift
 
-Client-side Fabric mod for **Minecraft 26.3** that makes performance tuning measurable: a repeatable
+Client-side Fabric mod for **Minecraft 26.4** that makes performance tuning measurable: a repeatable
 benchmark flight that saves results to CSV, and a check for setups that quietly cost FPS on
 Windows-on-ARM laptops (Snapdragon X / Adreno).
 

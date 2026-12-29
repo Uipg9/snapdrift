@@ -23,6 +23,8 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.commands.SuggestionBox;
+import net.minecraft.commands.suggestions.SuggestionContext;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.storage.LevelResource;
@@ -216,7 +218,9 @@ public final class BenchController {
 
 	/** The server only sends command nodes the player may use, so a missing node means no permission. */
 	private static boolean canChangeGameMode(LocalPlayer player) {
-		return player.connection.getCommands().getRoot().getChild("gamemode") != null;
+		SuggestionContext context = player.connection.getSuggestionsProvider();
+		return player.connection.commandSuggestions().verifyCommand("gamemode survival", context, context)
+			!= SuggestionBox.CommandCheckResult.PARSE_ERRORS;
 	}
 
 	/** Called at the start of every rendered frame. */
